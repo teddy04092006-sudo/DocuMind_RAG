@@ -1,0 +1,124 @@
+<!doctype html>
+<html lang="vi">
+<head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>DocuMind RAG</title>
+<script src="https://cdn.tailwindcss.com"></script>
+<script src="https://cdn.jsdelivr.net/npm/marked/marked.min.js"></script>
+<script src="https://cdn.jsdelivr.net/npm/dompurify@3/dist/purify.min.js"></script>
+<style>
+  .md p{margin:.35rem 0}.md ul{list-style:disc;padding-left:1.25rem}.md ol{list-style:decimal;padding-left:1.25rem}
+  .md blockquote{border-left:3px solid #cbd5e1;padding-left:.7rem;color:#64748b;font-size:.85rem}
+  .md code{background:#f1f5f9;padding:0 .25rem;border-radius:.25rem}.md table{border-collapse:collapse}.md td,.md th{border:1px solid #e2e8f0;padding:.2rem .5rem}
+  .typing::after{content:"▍";animation:blink 1s infinite}@keyframes blink{50%{opacity:0}}
+  mark{background:#fde047;padding:.1rem .15rem;border-radius:.2rem}
+</style>
+</head>
+<body class="h-screen flex bg-slate-100 text-slate-800 text-sm">
+<aside class="w-80 shrink-0 bg-white border-r flex flex-col">
+  <div class="p-4 border-b"><div class="text-lg font-bold text-indigo-600">📚 DocuMind RAG</div>
+    <div class="text-xs text-slate-500">Hybrid Search: BM25 + Vector + RRF</div></div>
+  <div class="p-3">
+    <label id="drop" class="block border-2 border-dashed rounded-lg p-4 text-center cursor-pointer hover:bg-indigo-50 text-slate-500">
+      Kéo thả hoặc bấm để tải lên<br><span class="text-xs">PDF · DOCX · TXT · MD</span>
+      <input id="file" type="file" multiple accept=".pdf,.docx,.txt,.md" class="hidden"></label>
+    <div id="upstatus" class="text-xs mt-1 text-slate-500"></div>
+  </div>
+  <div class="px-3 text-xs font-semibold text-slate-500 uppercase">Kho tri thức <span class="normal-case font-normal">(không chọn = hỏi toàn bộ)</span></div>
+  <ul id="docs" class="p-3 space-y-2 overflow-y-auto flex-1"></ul>
+  <div class="p-3 border-t"><div class="text-xs font-semibold text-slate-500 uppercase mb-2">Câu hỏi gợi ý</div><div id="sugg" class="flex flex-col gap-1"></div></div>
+</aside>
+<main class="flex-1 flex flex-col min-w-0">
+  <header class="px-5 py-3 bg-white border-b flex justify-between items-center">
+    <div class="font-semibold">Trợ lý hỏi đáp tài liệu</div><span id="engine" class="text-xs px-2 py-1 rounded bg-slate-100 text-slate-600">engine: …</span></header>
+  <div id="chat" class="flex-1 overflow-y-auto p-5 space-y-4">
+    <div id="empty" class="text-center text-slate-400 mt-20">Hãy đặt câu hỏi về tài liệu — câu trả lời luôn kèm nguồn trích dẫn để kiểm chứng.</div></div>
+  <form id="form" class="p-4 bg-white border-t flex gap-2">
+    <input id="q" autocomplete="off" placeholder="Nhập câu hỏi…" class="flex-1 border rounded-lg px-3 py-2 focus:outline-none focus:ring-2 focus:ring-indigo-400">
+    <button class="bg-indigo-600 text-white px-5 rounded-lg hover:bg-indigo-700">Gửi</button></form>
+</main>
+<div id="modal" class="hidden fixed inset-0 bg-black/40 flex items-center justify-center p-4 z-50">
+  <div class="bg-white rounded-xl max-w-2xl w-full max-h-[85vh] overflow-y-auto p-5 shadow-xl">
+    <div class="flex justify-between items-start mb-3"><div><div id="m-title" class="font-semibold"></div><div id="m-sub" class="text-xs text-slate-500"></div></div>
+      <button id="m-close" class="text-slate-400 hover:text-slate-700 text-xl leading-none">✕</button></div>
+    <div id="m-body" class="leading-relaxed whitespace-pre-wrap"></div></div></div>
+<script>
+const $=s=>document.querySelector(s);
+const esc=s=>String(s).replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+const sid=localStorage.sid||(localStorage.sid=(crypto.randomUUID?crypto.randomUUID():Math.random().toString(36).slice(2)));
+const selected=new Set(); let busy=false;
+const SUGG=["Thời hạn đổi trả hàng điện tử là bao nhiêu ngày?","Sau bao lâu được hoàn tiền về thẻ ngân hàng?","Điều kiện để xét tốt nghiệp là gì?","Điểm B quy đổi sang thang 4 là bao nhiêu?","Circuit Breaker mở mạch khi nào?","Access token hết hạn sau bao lâu?"];
+$('#sugg').innerHTML=SUGG.map(s=>`<button class="text-left text-xs px-2 py-1.5 rounded bg-slate-50 hover:bg-indigo-50 border">${esc(s)}</button>`).join('');
+document.querySelectorAll('#sugg button').forEach((b,i)=>b.onclick=()=>ask(SUGG[i]));
+const fmt=n=>n>1048576?(n/1048576).toFixed(1)+' MB':Math.max(1,Math.round(n/1024))+' KB';
+
+async function loadDocs(){
+  const docs=await (await fetch('/api/documents')).json();
+  $('#docs').innerHTML=docs.map(d=>`<li class="border rounded-lg p-2 flex items-start gap-2">
+    <input type="checkbox" data-id="${d.id}" ${selected.has(d.id)?'checked':''} class="mt-1">
+    <div class="min-w-0 flex-1"><div class="truncate font-medium" title="${esc(d.file_name)}">${esc(d.file_name)}${d.is_demo?' <span class="text-[10px] bg-amber-100 text-amber-700 px-1 rounded">demo</span>':''}</div>
+    <div class="text-xs text-slate-500">${d.chunk_count} chunks · ${d.page_count} trang · ${fmt(d.size_bytes)}</div></div>
+    <button data-del="${d.id}" title="Xóa" class="text-slate-400 hover:text-red-600">🗑</button></li>`).join('')||'<li class="text-xs text-slate-400">Chưa có tài liệu</li>';
+  document.querySelectorAll('#docs input[type=checkbox]').forEach(c=>c.onchange=()=>{const id=+c.dataset.id;c.checked?selected.add(id):selected.delete(id)});
+  document.querySelectorAll('[data-del]').forEach(b=>b.onclick=async()=>{if(!confirm('Xóa tài liệu này?'))return;const id=+b.dataset.del;await fetch('/api/documents/'+id,{method:'DELETE'});selected.delete(id);loadDocs()});
+}
+async function upload(files){
+  for(const f of files){
+    $('#upstatus').textContent='Đang xử lý '+f.name+'…';
+    const fd=new FormData();fd.append('file',f);
+    const r=await fetch('/api/documents/upload',{method:'POST',body:fd});
+    const j=await r.json().catch(()=>({}));
+    $('#upstatus').textContent=r.ok?`✅ ${j.file_name}: ${j.chunks} chunks`:`❌ ${f.name}: ${j.detail||r.status}`;
+  }
+  loadDocs();
+}
+$('#file').onchange=e=>upload([...e.target.files]);
+const drop=$('#drop');
+drop.ondragover=e=>{e.preventDefault();drop.classList.add('bg-indigo-50')};
+drop.ondragleave=()=>drop.classList.remove('bg-indigo-50');
+drop.ondrop=e=>{e.preventDefault();drop.classList.remove('bg-indigo-50');upload([...e.dataTransfer.files])};
+
+function addMsg(role,html){
+  const d=document.createElement('div');d.className=role==='user'?'flex justify-end':'flex';
+  d.innerHTML=role==='user'?`<div class="bg-indigo-600 text-white rounded-2xl px-4 py-2 max-w-[75%] whitespace-pre-wrap">${esc(html)}</div>`
+    :`<div class="bg-white border rounded-2xl px-4 py-3 max-w-[85%] shadow-sm"><div class="md body"></div><div class="cites mt-2 flex flex-wrap gap-2"></div></div>`;
+  $('#chat').appendChild(d);$('#chat').scrollTop=1e9;return d;
+}
+async function ask(q){
+  q=q.trim();if(!q||busy)return;busy=true;$('#q').value='';$('#empty')?.remove();
+  addMsg('user',q);const m=addMsg('ai');const body=m.querySelector('.body');body.classList.add('typing');
+  let text='',cites=[];
+  const render=()=>{body.innerHTML=DOMPurify.sanitize(marked.parse(text));$('#chat').scrollTop=1e9};
+  const handle=ev=>{let name='message',data='';for(const l of ev.split('\n')){if(l.startsWith('event:'))name=l.slice(6).trim();else if(l.startsWith('data:'))data+=l.slice(5).trim()}
+    if(!data)return;const d=JSON.parse(data);
+    if(name==='meta'){cites=d.citations;$('#engine').textContent='engine: '+d.engine}
+    else if(name==='token'){text+=d.t;render()}};
+  try{
+    const r=await fetch('/api/chat/stream',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({question:q,session_id:sid,document_ids:[...selected]})});
+    if(!r.ok)throw new Error(await r.text());
+    const rd=r.body.getReader(),dec=new TextDecoder();let buf='';
+    for(;;){const {value,done}=await rd.read();if(done)break;buf+=dec.decode(value,{stream:true});let i;while((i=buf.indexOf('\n\n'))>=0){handle(buf.slice(0,i));buf=buf.slice(i+2)}}
+  }catch(e){text+='\n\n⚠️ Lỗi: '+e.message;render()}
+  body.classList.remove('typing');
+  const box=m.querySelector('.cites');
+  cites.forEach((c,i)=>{const b=document.createElement('button');b.className='text-xs border rounded-full px-3 py-1 bg-amber-50 hover:bg-amber-100 border-amber-300';
+    b.textContent=`[${i+1}] Trang ${c.page_number} - ${c.file_name} · ${c.score}%`;b.onclick=()=>openCite(c);box.appendChild(b)});
+  busy=false;
+}
+async function openCite(c){
+  const j=await (await fetch('/api/chunks/'+c.chunk_id)).json();
+  $('#m-title').textContent=`${j.file_name} — Trang ${j.page_number}`;
+  $('#m-sub').textContent=(j.section_title?j.section_title+' · ':'')+`độ tin cậy ${c.score}%`;
+  const b=$('#m-body');b.textContent='';
+  const ctx=(t)=>{const s=document.createElement('span');s.className='text-slate-400';s.textContent=t?t+'\n\n':'';return s};
+  const mk=document.createElement('mark');mk.textContent=j.content;
+  const aft=document.createElement('span');aft.className='text-slate-400';aft.textContent=j.after?'\n\n'+j.after:'';
+  b.append(ctx(j.before),mk,aft);$('#modal').classList.remove('hidden');
+}
+$('#m-close').onclick=()=>$('#modal').classList.add('hidden');
+$('#modal').onclick=e=>{if(e.target.id==='modal')$('#modal').classList.add('hidden')};
+$('#form').onsubmit=e=>{e.preventDefault();ask($('#q').value)};
+fetch('/api/health').then(r=>r.json()).then(h=>$('#engine').textContent='engine: '+h.engine);
+loadDocs();
+</script>
+</body></html>
