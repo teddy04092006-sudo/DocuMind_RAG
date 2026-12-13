@@ -87,3 +87,18 @@ DocuMind RAG is a Python FastAPI hybrid-search Retrieval-Augmented Generation sy
 - **Ingestion (`core/`, `api/`)**: Parses PDF, DOCX, TXT, and MD files into overlapping ~500-character chunks with page/section metadata.
 - **Hybrid Retrieval**: Combines BM25, TF-IDF cosine similarity, and Reciprocal Rank Fusion (RRF) stored in SQLite (`database/`).
 - **Generation**: Streams SSE responses via OpenAI/Gemini when configured, or falls back to a 100% offline Local Extractive Engine.
+
+## Local Setup & Verification
+
+```bash
+# 1. Create virtual environment & install dependencies
+python -m venv .venv
+source .venv/bin/activate  # Windows: .venv\Scripts\activate
+pip install -r requirements.txt -r requirements-dev.txt
+
+# 2. Run tests
+pytest
+
+# 3. Start the server
+uvicorn main:app --reload
+```
