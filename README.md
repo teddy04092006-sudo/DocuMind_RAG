@@ -102,3 +102,5 @@ pytest
 # 3. Start the server
 uvicorn main:app --reload
 ```
+
+[![CI](https://github.com/teddy04092006-sudo/DocuMind_RAG/actions/workflows/ci.yml/badge.svg)](https://github.com/teddy04092006-sudo/DocuMind_RAG/actions/workflows/ci.yml)
