@@ -80,3 +80,10 @@ pip install -r requirements-dev.txt && pytest -q
 | `GEMINI_API_KEY` / `GEMINI_MODEL` | – / `gemini-2.0-flash` | Gemini engine |
 | `DOCUMIND_DB` | `data/documind.db` | SQLite path |
 | `STREAM_DELAY` | `0.012` | Typing effect delay of local engine (s) |
+
+## Architecture Overview
+
+DocuMind RAG is a Python FastAPI hybrid-search Retrieval-Augmented Generation system:
+- **Ingestion (`core/`, `api/`)**: Parses PDF, DOCX, TXT, and MD files into overlapping ~500-character chunks with page/section metadata.
+- **Hybrid Retrieval**: Combines BM25, TF-IDF cosine similarity, and Reciprocal Rank Fusion (RRF) stored in SQLite (`database/`).
+- **Generation**: Streams SSE responses via OpenAI/Gemini when configured, or falls back to a 100% offline Local Extractive Engine.
